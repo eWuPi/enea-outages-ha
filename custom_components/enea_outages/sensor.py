@@ -7,15 +7,20 @@ from datetime import datetime
 from typing import Any
 
 from enea_outages.models import Outage, OutageType
-from homeassistant.components.sensor import SensorEntity, SensorEntityDescription
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
 
 from .const import (
     ATTR_DESCRIPTION,
     ATTR_END_TIME,
+    ATTR_LAST_ATTEMPT,
+    ATTR_LAST_ERROR,
+    ATTR_LAST_SUCCESS_PLANNED,
+    ATTR_LAST_SUCCESS_UNPLANNED,
+    ATTR_LAST_UPDATE_OK,
     ATTR_START_TIME,
     CONF_REGION,
     CONF_STREET,
@@ -102,7 +107,70 @@ async def async_setup_entry(
         )
     )
 
+    # Last successful update sensor (both coordinators, diagnostic)
+    entities.append(
+        EneaOutagesLastUpdateSensor(
+            entry_coordinators,
+            config_entry,
+        )
+    )
+
     async_add_entities(entities)
+
+
+class EneaOutagesLastUpdateSensor(SensorEntity):
+    """Report when the Enea data was last fetched without an error.
+
+    The regular sensors only write state when the outage list changes, so their
+    last_updated attribute lags behind reality (it mostly reflects restarts). This sensor is
+    fed from the coordinators themselves and moves on every successful poll, while the
+    attributes show per-type timestamps, the last attempt and the last error.
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "last_update"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:cloud-check-outline"
+    _attr_should_poll = False
+
+    def __init__(
+        self,
+        entry_coordinators: dict[OutageType, DataUpdateCoordinator],
+        config_entry: ConfigEntry,
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__()
+        self._coordinators = entry_coordinators
+        self._attr_unique_id = f"{config_entry.entry_id}_last_update"
+        self._attr_device_info = build_device_info(config_entry)
+
+    async def async_added_to_hass(self) -> None:
+        """Listen to both coordinators (planned and unplanned poll independently)."""
+        for coordinator in self._coordinators.values():
+            self.async_on_remove(coordinator.async_add_listener(self.async_write_ha_state))
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return the most recent successful fetch across both outage types."""
+        successes = [c.last_success_utc for c in self._coordinators.values() if c.last_success_utc]
+        return max(successes) if successes else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return per-type timestamps, last attempt and last error."""
+        planned = self._coordinators[OutageType.PLANNED]
+        unplanned = self._coordinators[OutageType.UNPLANNED]
+        attempts = [c.last_attempt_utc for c in (planned, unplanned) if c.last_attempt_utc]
+        errors = [f"{c.outage_type.name.lower()}: {c.last_error}" for c in (planned, unplanned) if c.last_error]
+        return {
+            ATTR_LAST_SUCCESS_PLANNED: planned.last_success_utc.isoformat() if planned.last_success_utc else None,
+            ATTR_LAST_SUCCESS_UNPLANNED: (
+                unplanned.last_success_utc.isoformat() if unplanned.last_success_utc else None
+            ),
+            ATTR_LAST_ATTEMPT: max(attempts).isoformat() if attempts else None,
+            ATTR_LAST_UPDATE_OK: not errors,
+            ATTR_LAST_ERROR: "; ".join(errors) if errors else None,
+        }
 
 
 class EneaOutagesBaseSensor(CoordinatorEntity, SensorEntity):
