@@ -21,8 +21,6 @@ DEFAULT_REGION = "Poznań"
 DEFAULT_PLANNED_SCAN_INTERVAL = 3600  # 1 hour
 DEFAULT_UNPLANNED_SCAN_INTERVAL = 600  # 10 minutes
 
-ATTR_LAST_SUCCESS_PLANNED = "planned_last_success"
-ATTR_LAST_SUCCESS_UNPLANNED = "unplanned_last_success"
 ATTR_LAST_ATTEMPT = "last_attempt"
 ATTR_LAST_ERROR = "last_error"
 ATTR_LAST_UPDATE_OK = "last_update_ok"
